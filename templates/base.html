@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Patrimônio{% endblock %} · Atlas</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+  <aside class="sidebar">
+    <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">A</span><span>ATLAS<small>CONTROLE PATRIMONIAL</small></span></a>
+    <div class="nav-label">GESTÃO</div>
+    <a class="nav-link {% if request.endpoint == 'index' %}active{% endif %}" href="{{ url_for('index') }}"><span>▦</span> Bens</a>
+    <a class="nav-link {% if request.endpoint == 'sectors' %}active{% endif %}" href="{{ url_for('sectors') }}"><span>⌂</span> Setores</a>
+    <a class="nav-link {% if request.endpoint == 'types' %}active{% endif %}" href="{{ url_for('types') }}"><span>◫</span> Tipos de bens</a>
+    <div class="sidebar-bottom"><span class="green-dot"></span> Sistema operacional</div>
+  </aside>
+  <main class="main">
+    <header class="topbar"><span>Gestão patrimonial</span><span class="topbar-date">CONTROLE DE ATIVOS</span></header>
+    <section class="page">
+      {% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}<div class="alerts">{% for category, message in messages %}<div class="alert {{ category }}">{{ message }}</div>{% endfor %}</div>{% endif %}{% endwith %}
+      {% block content %}{% endblock %}
+    </section>
+  </main>
+</body>
+</html>

@@ -2,10 +2,11 @@ import json
 import os
 import re
 import unicodedata
+from io import BytesIO
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
-from flask import Flask, abort, flash, redirect, render_template, request, url_for
+from flask import Flask, abort, flash, redirect, render_template, request, url_for, send_file
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import func
 from sqlalchemy.dialects.postgresql import JSONB
@@ -77,6 +78,25 @@ class Movement(db.Model):
     asset = db.relationship("Asset", back_populates="movements")
     from_sector = db.relationship("Sector", foreign_keys=[from_sector_id])
     to_sector = db.relationship("Sector", foreign_keys=[to_sector_id])
+
+
+class PatrimonialDocument(db.Model):
+    __tablename__ = "patrimonial_documents"
+    id = db.Column(db.Integer, primary_key=True)
+    document_type = db.Column(db.String(24), nullable=False)
+    number = db.Column(db.String(30), nullable=False)
+    year = db.Column(db.Integer, nullable=False)
+    document_date = db.Column(db.Date, nullable=False, default=date.today)
+    destination = db.Column(db.String(160), nullable=False, default="")
+    reference = db.Column(db.String(160), nullable=False, default="")
+    recipient = db.Column(db.String(160), nullable=False, default="")
+    role = db.Column(db.String(120), nullable=False, default="")
+    registration = db.Column(db.String(60), nullable=False, default="")
+    unit = db.Column(db.String(160), nullable=False, default="")
+    specification = db.Column(db.Text, nullable=False, default="")
+    items = db.Column(JSONB, nullable=False, default=list)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.utcnow)
+    __table_args__ = (db.UniqueConstraint("document_type", "number", "year", name="uq_document_number_year_type"),)
 
 
 def slugify(value):
@@ -170,6 +190,193 @@ def index():
         "maintenance": db.session.query(func.count(Asset.id)).filter_by(status=MAINTENANCE).scalar() or 0,
     }
     return render_template("index.html", assets=assets, stats=stats, types=AssetType.query.filter_by(active=True).order_by(AssetType.name).all(), q=search, selected_status=status, selected_type=type_id)
+
+
+@app.route("/documentos", methods=["GET", "POST"])
+def documents():
+    if request.method == "POST":
+        try:
+            kind = request.form.get("document_type", "")
+            if kind not in ("CAUTELA", "RESPONSABILIDADE", "ENTREGA"):
+                raise ValueError("Selecione o tipo de documento.")
+            number = request.form.get("number", "").strip()
+            year = request.form.get("year", type=int) or date.today().year
+            recipient = request.form.get("recipient", "").strip()
+            if not number or not recipient:
+                raise ValueError("Número e nome do servidor são obrigatórios.")
+            if PatrimonialDocument.query.filter_by(document_type=kind, number=number, year=year).first():
+                raise ValueError("Esse número já está cadastrado para o tipo e ano informados.")
+            raw_ids = request.form.getlist("asset_ids", type=int)
+            assets = Asset.query.filter(Asset.id.in_(raw_ids)).all() if raw_ids else []
+            items = [{"asset_id": a.id, "item": str(i), "quantity": "1", "patrimony_number": a.patrimony_number,
+                      "specification": a.name + (f" — {a.description}" if a.description else ""),
+                      "observation": (a.characteristics or {}).get("observacao", "")} for i, a in enumerate(assets, start=1)]
+            doc_date = date.fromisoformat(request.form.get("document_date", "") or date.today().isoformat())
+            doc = PatrimonialDocument(document_type=kind, number=number, year=year, document_date=doc_date,
+                destination=request.form.get("destination", "").strip(), reference=request.form.get("reference", "").strip(),
+                recipient=recipient, role=request.form.get("role", "").strip(), registration=request.form.get("registration", "").strip(),
+                unit=request.form.get("unit", "").strip(), specification=request.form.get("specification", "").strip(), items=items)
+            db.session.add(doc); db.session.commit()
+            flash("Documento registrado.", "success")
+            return redirect(url_for("document_download", document_id=doc.id))
+        except ValueError as error:
+            db.session.rollback(); flash(str(error), "error")
+    return render_template("documents.html", documents=PatrimonialDocument.query.order_by(PatrimonialDocument.year.desc(), PatrimonialDocument.number.desc()).all(), assets=Asset.query.filter(Asset.status != WRITTEN_OFF).order_by(Asset.name).all(), today=date.today())
+
+
+@app.get("/documentos/<int:document_id>/docx")
+def document_download(document_id):
+    from docx import Document
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.shared import Inches, Pt
+    doc = db.get_or_404(PatrimonialDocument, document_id)
+    word = Document()
+    section = word.sections[0]; section.top_margin = Inches(.65); section.bottom_margin = Inches(.65)
+    p = word.add_paragraph(); p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run = p.add_run("GOVERNO DO ESTADO DO AMAZONAS\nPOLÍCIA CIVIL DO AMAZONAS\nGERÊNCIA DE PATRIMÔNIO E ALMOXARIFADO — GERPAT"); run.bold = True; run.font.size = Pt(11)
+    title = {"CAUTELA": "TERMO DE CAUTELA", "RESPONSABILIDADE": "TERMO DE RESPONSABILIDADE", "ENTREGA": "TERMO DE ENTREGA"}[doc.document_type]
+    p = word.add_paragraph(); p.alignment = WD_ALIGN_PARAGRAPH.CENTER; p.add_run(f"{title} Nº {doc.number}/{doc.year}").bold = True
+    word.add_paragraph(f"Manaus, {doc.document_date.strftime('%d/%m/%Y')}.")
+    word.add_paragraph(f"Servidor(a): {doc.recipient}    Cargo: {doc.role}    Matrícula: {doc.registration}")
+    word.add_paragraph(f"Unidade/setor de destino: {doc.destination or doc.unit}")
+    if doc.reference: word.add_paragraph(f"Documento de referência: {doc.reference}")
+    if doc.document_type == "RESPONSABILIDADE":
+        word.add_paragraph("Declara, pelo presente documento, responsabilizar-se pelo uso, guarda e recebimento dos bens abaixo relacionados, observadas as normas aplicáveis e os procedimentos administrativos para qualquer remanejamento.")
+    elif doc.document_type == "CAUTELA":
+        word.add_paragraph(f"A Gerência de Patrimônio e Almoxarifado — GERPAT entrega em cautela ao(à) servidor(a) acima identificado(a) os materiais abaixo relacionados, para uso na unidade indicada. {doc.specification}")
+    else:
+        word.add_paragraph(f"Registra-se a entrega dos bens abaixo relacionados ao(à) servidor(a) e unidade indicados. {doc.specification}")
+    table = word.add_table(rows=1, cols=5); table.style = "Table Grid"
+    for c, label in zip(table.rows[0].cells, ["ITEM", "QUANT.", "TOMBO", "ESPECIFICAÇÃO", "OBS."]): c.text = label
+    for item in doc.items or []:
+        cells = table.add_row().cells
+        for cell, value in zip(cells, [item.get("item", ""), item.get("quantity", "1"), item.get("patrimony_number", ""), item.get("specification", ""), item.get("observation", "")]): cell.text = str(value)
+    if not doc.items:
+        cells = table.add_row().cells
+        for cell, value in zip(cells, ["1", "", "", doc.specification, ""]): cell.text = value
+    word.add_paragraph("\n")
+    sign = word.add_table(rows=2, cols=2); sign.style = "Table Grid"
+    sign.cell(0,0).text = "Entregue por — GERPAT"; sign.cell(0,1).text = "Recebido por — servidor(a)"
+    sign.cell(1,0).text = "\n\nNome / assinatura / data"; sign.cell(1,1).text = f"\n\n{doc.recipient} / assinatura / data"
+    out = BytesIO(); word.save(out); out.seek(0)
+    filename = f"{doc.document_type.lower()}-{doc.number}-{doc.year}.docx"
+    return send_file(out, as_attachment=True, download_name=filename, mimetype="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+
+
+@app.route("/importacao", methods=["GET", "POST"])
+def import_assets():
+    if request.method == "POST":
+        from openpyxl import load_workbook
+        upload = request.files.get("file")
+        if not upload or not upload.filename.lower().endswith((".xlsx", ".csv")):
+            flash("Envie uma planilha .xlsx ou arquivo .csv. Converta arquivos .xls antigos para .xlsx antes de importar.", "error")
+            return redirect(url_for("import_assets"))
+        try:
+            if upload.filename.lower().endswith(".csv"):
+                import csv, io
+                rows = list(csv.DictReader(io.TextIOWrapper(upload.stream, encoding="utf-8-sig")))
+                document_rows = []
+            else:
+                workbook = load_workbook(upload, read_only=True, data_only=True)
+                def sheet_rows(sheet):
+                    values = list(sheet.iter_rows(values_only=True))
+                    header_row = next((i for i, row in enumerate(values) if any("tombo" in slugify(str(v or "")) for v in row)), None)
+                    if header_row is None: header_row = next((i for i, row in enumerate(values) if any(str(v or "").strip() for v in row)), 0)
+                    headers = [str(v or "").strip() for v in values[header_row]]
+                    return [dict(zip(headers, row)) for row in values[header_row + 1:] if any(v is not None for v in row)]
+                rows = sheet_rows(workbook["Bens"] if "Bens" in workbook.sheetnames else workbook.active)
+                document_rows = sheet_rows(workbook["Documentos"]) if "Documentos" in workbook.sheetnames else []
+            def val(row, *names):
+                normalized = {slugify(str(k)): v for k, v in row.items() if k is not None}
+                return next((str(normalized[slugify(n)]).strip() for n in names if normalized.get(slugify(n)) is not None and str(normalized[slugify(n)]).strip()), "")
+            created = 0
+            for row in rows:
+                code = val(row, "tombo", "nº de tombo", "numero patrimonial", "número patrimonial")
+                name = val(row, "objeto", "nome do bem", "bem", "especificacao", "especificação")
+                if not code or not name or Asset.query.filter_by(patrimony_number=code).first(): continue
+                kind_name = val(row, "tipo", "tipo de bem") or "Outros"
+                kind = AssetType.query.filter(func.lower(AssetType.name) == kind_name.lower()).first()
+                if not kind:
+                    kind = AssetType(name=kind_name[:100], description="Criado pela importação", fields=[]); db.session.add(kind); db.session.flush()
+                chars = {}
+                for label, aliases in {"marca": ("marca",), "modelo": ("modelo",), "numero_de_serie": ("serie", "número de série", "numero de serie"), "observacao": ("observacao", "observação", "obs")}.items():
+                    value = val(row, *aliases)
+                    if value: chars[label] = value
+                schema = list(kind.fields or [])
+                known = {field.get("key") for field in schema}
+                for key, label in (("marca", "Marca"), ("modelo", "Modelo"), ("numero_de_serie", "Número de série"), ("observacao", "Observação")):
+                    if key in chars and key not in known: schema.append({"key": key, "label": label, "required": False})
+                if schema != (kind.fields or []): kind.fields = schema
+                status = IN_STOCK; sector = None
+                sector_name = val(row, "setor", "destino")
+                if sector_name:
+                    sector = Sector.query.filter(func.lower(Sector.name) == sector_name.lower()).first()
+                    if not sector: sector = Sector(name=sector_name[:120]); db.session.add(sector); db.session.flush()
+                    status = IN_SECTOR
+                acquisition_date = None
+                raw_date = val(row, "data aquisicao", "data aquisição")
+                if raw_date:
+                    try: acquisition_date = date.fromisoformat(raw_date[:10])
+                    except ValueError: pass
+                raw_value = val(row, "valor aquisicao", "valor aquisição")
+                value = None
+                if raw_value:
+                    try: value = parse_value(raw_value)
+                    except ValueError: value = None
+                db.session.add(Asset(patrimony_number=code, name=name[:160], asset_type=kind, description=val(row, "especificacao", "especificação", "descricao", "descrição"), acquisition_date=acquisition_date, acquisition_value=value, characteristics=chars, status=status, current_sector=sector))
+                created += 1
+            docs_created = 0
+            for row in document_rows:
+                number = val(row, "nº", "numero", "número", "numero do documento", "número do documento")
+                recipient = val(row, "servidor", "recebedor", "responsavel", "responsável")
+                if not number or not recipient: continue
+                type_label = val(row, "tipo", "documento")
+                kind = "RESPONSABILIDADE" if "respons" in type_label.lower() else ("ENTREGA" if "entrega" in type_label.lower() else "CAUTELA")
+                year_value = val(row, "ano")
+                raw_date = val(row, "data", "data do documento")
+                parsed_date = date.today(); year = date.today().year
+                if year_value:
+                    try: year = int(year_value)
+                    except ValueError: pass
+                if raw_date:
+                    try: parsed_date = date.fromisoformat(raw_date[:10]); year = parsed_date.year
+                    except ValueError: pass
+                if PatrimonialDocument.query.filter_by(document_type=kind, number=number, year=year).first(): continue
+                db.session.add(PatrimonialDocument(document_type=kind, number=number, year=year, document_date=parsed_date,
+                    destination=val(row, "destino"), reference=val(row, "documento/t.e.", "documento te", "referencia"),
+                    recipient=recipient, role=val(row, "cargo"), registration=val(row, "matricula", "matrícula"), unit=val(row, "unidade"),
+                    specification=val(row, "especificacao", "especificação"), items=[]))
+                docs_created += 1
+            db.session.commit(); flash(f"Importação concluída: {created} bem(ns) e {docs_created} documento(s). Duplicidades e linhas sem campos obrigatórios foram ignoradas.", "success")
+        except Exception as error:
+            db.session.rollback(); flash(f"Não foi possível importar a planilha: {error}", "error")
+        return redirect(url_for("import_assets"))
+    return render_template("import.html", count=Asset.query.count())
+
+
+@app.get("/importacao/modelo.xlsx")
+def import_template():
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    book = Workbook(); ws = book.active; ws.title = "Bens"
+    headers = ["ITEM", "OBJETO", "TIPO", "MARCA", "MODELO", "TOMBO", "SÉRIE", "ESPECIFICAÇÃO", "OBSERVAÇÃO", "SETOR", "DATA AQUISIÇÃO", "VALOR AQUISIÇÃO"]
+    ws.append(headers)
+    for cell in ws[1]: cell.font = Font(bold=True, color="FFFFFF"); cell.fill = PatternFill("solid", fgColor="9B7A32")
+    ws.freeze_panes = "A2"; ws.auto_filter.ref = ws.dimensions
+    for i, header in enumerate(headers, 1): ws.column_dimensions[get_column_letter(i)].width = max(16, min(28, len(header) + 4))
+    note = book.create_sheet("Instruções"); note.append(["Coluna", "Uso"])
+    for row in [("TOMBO", "Obrigatório; deve ser único."), ("OBJETO", "Obrigatório; nome/descrição curta do bem."), ("TIPO", "Opcional; tipo do bem. Se não existir, será criado."), ("MARCA / MODELO / SÉRIE", "Características do bem."), ("ESPECIFICAÇÃO", "Descrição detalhada; também cobre a coluna ESPECIFICAÇÃO dos controles."), ("OBSERVAÇÃO", "Estado ou observação do material devolvido."), ("SETOR", "Em branco mantém no patrimônio; preenchido encaminha ao setor e cria o setor se necessário."), ("Compatibilidade", "Colunas OBJETO, MARCA, MODELO, TOMBO, SÉRIE e OBSERVAÇÃO correspondem à planilha MATERIAL DEVOLVIDO.")]: note.append(row)
+    for cell in note[1]: cell.font = Font(bold=True, color="FFFFFF"); cell.fill = PatternFill("solid", fgColor="9B7A32")
+    note.column_dimensions["A"].width = 28; note.column_dimensions["B"].width = 100
+    docs = book.create_sheet("Documentos")
+    doc_headers = ["Nº", "ANO", "TIPO", "DATA", "DESTINO", "DOCUMENTO/T.E.", "ESPECIFICAÇÃO", "SERVIDOR", "CARGO", "MATRÍCULA", "UNIDADE"]
+    docs.append(doc_headers)
+    for cell in docs[1]: cell.font = Font(bold=True, color="FFFFFF"); cell.fill = PatternFill("solid", fgColor="9B7A32")
+    docs.freeze_panes = "A2"; docs.auto_filter.ref = docs.dimensions
+    for i, header in enumerate(doc_headers, 1): docs.column_dimensions[get_column_letter(i)].width = max(16, min(30, len(header) + 4))
+    out = BytesIO(); book.save(out); out.seek(0)
+    return send_file(out, as_attachment=True, download_name="modelo_importacao_patrimonio.xlsx", mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
 
 @app.route("/bens/novo", methods=["GET", "POST"])

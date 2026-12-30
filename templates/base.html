@@ -12,6 +12,8 @@
     <a class="nav-link {% if request.endpoint == 'index' %}active{% endif %}" href="{{ url_for('index') }}"><span>▦</span> Bens</a>
     <a class="nav-link {% if request.endpoint == 'sectors' %}active{% endif %}" href="{{ url_for('sectors') }}"><span>⌂</span> Setores</a>
     <a class="nav-link {% if request.endpoint == 'types' %}active{% endif %}" href="{{ url_for('types') }}"><span>◫</span> Tipos de bens</a>
+    <a class="nav-link {% if request.endpoint in ('documents', 'document_download') %}active{% endif %}" href="{{ url_for('documents') }}"><span>▤</span> Documentos</a>
+    <a class="nav-link {% if request.endpoint in ('import_assets', 'import_template') %}active{% endif %}" href="{{ url_for('import_assets') }}"><span>⇧</span> Importar planilha</a>
     <div class="sidebar-bottom"><span class="green-dot"></span> Sistema operacional</div>
   </aside>
   <main class="main">

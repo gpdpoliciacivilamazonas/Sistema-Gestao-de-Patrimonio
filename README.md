@@ -1,27 +1,32 @@
-# Sistema de Patrimônio
+# SGPATRI — Sistema de Gestão de Patrimônio
 
-Aplicação web inicial para cadastrar bens, configurar características por tipo e acompanhar a localização de cada item. Usa Flask e PostgreSQL; `docker compose` sobe os dois serviços.
+Aplicação Flask com PostgreSQL para cadastrar bens por tipo, encaminhar itens a setores, registrar movimentações e gerar documentos patrimoniais.
 
-## Iniciar
+## Executar
 
-1. Instale o Docker Desktop e inicie o Docker.
-2. Copie `.env.example` para `.env` e defina uma `SECRET_KEY` aleatória.
-3. Na pasta do projeto, execute `docker compose up --build`.
-4. Acesse [http://localhost:5000](http://localhost:5000).
+1. Copie `.env.example` para `.env` e defina uma `SECRET_KEY` forte.
+2. Execute `docker compose up --build` na pasta do projeto.
+3. Acesse `http://localhost:5000`.
 
-Na primeira inicialização são criados os tipos Informática, Veículo, Mobiliário, Equipamento e Outros, com características iniciais que podem ser alteradas antes do cadastro de bens. Dados ficam no volume `postgres_data`.
+O container cria as tabelas ausentes na primeira inicialização. As alterações desta versão adicionam tabelas para documentos sem apagar tabelas existentes. Se o banco já estiver em uso, faça backup antes de atualizar a imagem.
 
-## O que já está incluído
+## Funções
 
-- Cadastro e edição de bens, com número patrimonial único, tipo, data e valor de aquisição.
-- Tipos configuráveis e campos específicos por tipo (um campo por linha na tela de tipos).
-- Setores ativos e inativos.
-- Destino inicial no patrimônio ou em um setor.
-- Histórico de encaminhamentos, transferências, retornos ao patrimônio, manutenção e baixa, com data e observação.
-- Busca por nome, número patrimonial ou setor e filtros por tipo e situação.
+- Cadastro de bens, tipos e características específicas por tipo.
+- Situação/localização: patrimônio, setor, manutenção ou baixado; movimentações com histórico.
+- Registro de numeração anual de cautela, termo de responsabilidade e termo de entrega.
+- Geração de DOCX editável com servidor/recebedor, cargo, matrícula, destino, referência e bens selecionados, além dos campos de assinatura.
+- Importação de bens por `.xlsx` ou `.csv`, com tratamento de duplicidade de tombo.
+- Modelo oficial de importação disponível na tela **Importar planilha**.
 
-## Modelo de dados
+## Colunas compatíveis
 
-`asset_types` guarda o esquema JSONB dos campos específicos; `assets` guarda o bem e suas características JSONB; `sectors` contém os destinos; `movements` mantém o histórico de movimentação. Bens e setores não são removidos do histórico: tipos e setores podem ser desativados.
+O modelo de importação inclui `ITEM`, `OBJETO`, `TIPO`, `MARCA`, `MODELO`, `TOMBO`, `SÉRIE`, `ESPECIFICAÇÃO`, `OBSERVAÇÃO`, `SETOR`, `DATA AQUISIÇÃO` e `VALOR AQUISIÇÃO`. As colunas de material devolvido (`OBJETO`, `MARCA`, `MODELO`, `TOMBO`, `SÉRIE`, `OBSERVAÇÃO`) são reconhecidas. TOMBO e OBJETO são obrigatórios. Setor vazio mantém o bem no patrimônio; setor preenchido vincula o bem ao destino.
 
-Este pacote é uma base funcional para desenvolvimento local. Antes de colocar em produção, configure autenticação/perfis, HTTPS, política de backup e migrações de banco. A chave padrão do Flask é apenas para desenvolvimento; substitua-a por um segredo forte.
+Os controles anuais de numeração usam `Nº`, `DESTINO`, `DOCUMENTO/T.E.`, `ESPECIFICAÇÃO` e `SERVIDOR`. A aba `Documentos` do modelo inclui também ano, tipo, data, cargo, matrícula e unidade; pode importar esses registros e a aba `Bens` na mesma operação. Os documentos `.xls` legados devem ser convertidos para `.xlsx` no Excel antes do envio.
+
+Os modelos de cautela e responsabilidade refletem os campos observados nos arquivos de referência. Foram deixados sem nome, matrícula ou itens preenchidos; o gerador também suporta termo de entrega conforme o documento de referência.
+
+## Observações operacionais
+
+A inicialização usa `db.create_all()` para criar as tabelas novas, mas não executa migrações de colunas. Os bens importados mantêm marca/modelo/série/observação em `characteristics` JSONB. A aplicação deve receber autenticação, HTTPS e rotina de backup configuradas antes do uso em produção.
